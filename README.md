@@ -459,7 +459,8 @@ With no `-H` and no `-C`:
 | `MD5x02` | `md5(md5(pass))`, inner consumed as 32 hex characters | 2600 |
 | `SHA1x01` | `sha1(pass)` | 100 |
 | `SHA256x01` | `sha256(pass)` | 1400 |
-| `NTLMx01` | `md4(utf16le(pass))` | 1000 |
+| `NTLMx01` | `md4(utf16le(pass))`, up to three readings | — |
+| `NTLMHx01` | `md4(utf16le(pass))`, up to two readings; not in the default set | 1000 |
 | `SQL5x01` | `sha1(sha1_bin(pass))`, inner consumed as 20 **raw bytes** | 300 |
 
 Note the contrast between `MD5x02` and `SQL5x01`: one consumes hex, the other
@@ -489,6 +490,11 @@ loses the UTF-8 reading and keeps the other two. For the code-page readings the
 reported plaintext is the UTF-8 spelling of the codepoints that were actually
 hashed, which is *not* the bytes in the wordlist — the same thing mdxfind
 reports, and the only form that re-verifies.
+
+**NTLMH is read up to two ways**: as UTF-8, and with every byte zero-extended.
+An all-ASCII word collapses to one reading, a word that is not well-formed
+UTF-8 keeps only the second, and the word is reported as it is in the wordlist.
+`-H 1000` and `-H NTLMH` select it.
 
 ## Several indexes
 

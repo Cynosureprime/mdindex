@@ -1,6 +1,30 @@
-/* $Revision: 1.20 $
+/* $Revision: 1.28 $
  *
  * $Log: ruleproc32.c,v $
+ * Revision 1.28  2026/12/18 22:27:38  dlr
+ * -8 e?C and ~e?C case-map in Unicode (cp_upper/cp_lower, as E and e do), where they changed ASCII letters only: the device UTF-32 walker cased a non-ASCII letter, this engine did not, and the GPU replay then printed a plaintext that did not hash to the reported digest. e?C is john, as the byte engine runs it: the first character after a class member is uppercased, every later one lowercased; ~e?C lowercases every character and uppercases position 0 and each position after a member. Verified: gpu_u32_walker_hosttest DIFF=0 on 763,306 pairs (u32-ops, byte-ops, plain, HashMob._100, a per-verb set; UTF8test2 words plus mixed-case non-ASCII words); GTX 1080 OpenCL and Apple M1 Metal, every verb, MD5 and SHA1, byte and -8: every target found by the GPU, every output line verifies, -G none identical to -G force.
+ *
+ * Revision 1.27  2026/12/18 17:51:42  dlr
+ * Add the John and hashcat 8.1.0 rule AN"STR", RULE_OP_MANGLE_INSERT_STRING: insert STR at position N, or append it when N is z. The character after N is the delimiter and its next occurrence closes STR, so A2"xy", A2/xy/ and A2.xy. are one rule; \xHH is decoded first, so an escaped delimiter still closes it, as in hashcat. One operator rather than hashcat's chain of single inserts: byte engine RULE_OP_INSERT_STRING 0x8b, packed as op, position, length, STR, position 0xff for z; STR up to 255 bytes. N equal to the length appends and N beyond it is a no-op, as for i and as hashcat's per-byte inserts give. Under -8 it packs as the UTF-32 string primitives RULE32_OP_INSERT_STR, or RULE32_OP_APPEND_MULTI for z; an empty STR is a no-op. CPU only: no GPU walker knows 0x8b, so both GPU walkers send such a rule to the CPU. Two deliberate divergences from hashcat, both acceptances: no limit of 35 on the last position, which is an artefact of hashcat compiling to one insert per byte, and positions a-y, which every positional verb here accepts. Verified against hashcat 8.1.0 _old_apply_rule: 358 rules by 11 words, 2,519 of 2,519 pairs identical, 7 malformed rules refused by both, and 122 refusals that differ only by those two divergences; under -8, 567 of 567 against a codepoint model; 9,117,544 shipped rules by 6 words byte-identical to the previous build, in byte mode and under -8; ASan and UBSan clean in this code.
+ *
+ * Revision 1.26  2026/12/12 23:57:38  dlr
+ * GPU rules: a word/rule pair whose candidate could pass 2000 bytes at any step is skipped on the device and run by the CPU, so no candidate is hashed shortened. gpu_rule_peak_bound / rule32_peak_bound give each rule a length bound (G*head + A, A including literals, the longest mask and -a dots); the bounds ride in a table at the front of the rule program; procjob runs the CPU-route pairs (C2.3 per-word membership copy, per-key filter under -k).
+ *
+ * Revision 1.25  2026/12/08 05:15:48  dlr
+ * A malformed \x or \X escape in a $ or ^ operand is a literal backslash followed by the next verb, as in the byte engine and hashcat 8.1, instead of RULE32_ERR_INVALID. The refusal had sent such a rule to the byte engine, which read it as a wrong byte; the two engines now both refuse $\x4 and agree on $\xZ5. Escapes at 0x80 and above are still refused here and run on the byte engine.
+ *
+ * Revision 1.24  2026/12/05 06:59:20  dlr
+ * Decode the hashcat hex escape on character operands in the UTF-32 engine, ASCII only; a byte of 0x80 or more is refused.
+ *
+ * Revision 1.23  2026/12/02 04:40:08  dlr
+ * A ? in a character operand that is not followed by a class letter is a literal ?. rule_parse_class_operand (ruleproc.c) and read_class_operand (ruleproc32.c) refused it as an invalid class, so hashcat's @? (purge every ?) was a bad rule line: a hashcat rule file loses @? x25 o0) and every rule like it. Now ? followed by the end of the rule, a space or any character that names no class is a literal ? and the operand ends there; ?? is still the literal escape, ? followed by a class letter is still a class, and the hashcat ~? form still requires a class. This applies to every verb with a character operand, @ s e ! / ( ) = and %, in both rule engines alike. @?d still purges digits here where hashcat purges ? and then duplicates; that one reading cannot match both. The UTF-32 compiler also tested a codepoint after ? as a class letter by truncating it to a char, so U+0164 read as d; only an ASCII letter is tested now. Verified: nine rules covering every such verb on words containing ?, identical output in byte mode and under -8, and on a GTX 1080 the GPU emits exactly the CPU's 14 of 14 in both modes with 9 of 9 rules GPU-eligible.
+ *
+ * Revision 1.22  2026/11/27 23:49:54  dlr
+ * A run of [ or ] is one operation in the UTF-32 walker: k drops cost one shift and one cluster walk, not k of each. The run is counted, cl_start finds the start of cluster k (or of the last k clusters for ]) in one forward walk, and the word is cut once at that cluster boundary, so the clusters on the kept side are unchanged.
+ *
+ * Revision 1.21  2026/11/14 22:14:33  dlr
+ * The GPU rules engine now covers every GPU type on OpenCL and Metal, including the crypt types, MD5MD5SALT and the MD5PASS family, with masks and iteration. The S rule is removed and the v rule runs on the GPU. Each GPU job covers exactly its own slice of the mask, and Metal mask jobs are chunked below 2^32. Unused Kernel-A test code and profiling knobs are removed. GPU dispatch and replay failures are fatal, and hash counts are accounted on every GPU path.
+ *
  * Revision 1.20  2026/11/09 21:45:40  dlr
  * Add hashcat N, RULE_OP_MANGLE_REPLACE_NTH (hashcat PR 5071): NnXY replaces only the nth occurrence of X, counting from 0, with Y; if there is no such occurrence the word is unchanged, exactly as mangle_replace_nth in hashcat rp_cpu.c and inc_rp.cl. Byte engine: RULE_OP_REPLACE_NTH 0x8a, the first free value after the class band, packed as op, position, X, Y; parsed, validated, shown in diagnostics, applied on both the fast and the slow path, and listed with the four-byte ops for GPU eligibility. Bytes of 0x80 and above match, the compare being unsigned. UTF-32 engine under -8: a single character each way packs as RULE_OP_REPLACE_NTH with a 0-based position; a quoted operand on either side packs as RULE32_OP_NTH_STR 0x100D, needle then replacement, so N1 "this" "that" replaces the second this, the needle is matched whole and counted left to right without overlap as s counts, and the replacement may be longer, shorter or empty. A space after the position is skipped when a quoted operand follows; an empty needle is refused; a rule that fails with quoted operands is retried with quotes as plain characters, as for every verb. Verified: the device byte walker against applyrule 9,867 of 9,867 N pairs and 1,089,055 of 1,089,055 for dive.rule; the device UTF-32 walker against applyrule32 315 of 315; OpenCL on an RTX 4070 Ti SUPER 8,413 of 8,413 and 62 of 62 under -8, identical to the CPU; Metal on an M2 Max likewise.
  *
@@ -731,12 +755,43 @@ static int hexval32(uint32_t c)
     return -1;
 }
 
+/* One character of an `A` string, or its delimiter: a \xHH escape decoded,
+ * ASCII only as in read_operand below, else the codepoint itself.  Returns the
+ * index after it, or -1 for an escape of 0x80 or more. */
+static int a_char(const uint32_t *line, int linelen, int j, uint32_t *v)
+{
+    if (line[j] == '\\' && j + 3 < linelen && line[j+1] == 'x') {
+        int d1 = hexval32(line[j+2]), d2 = hexval32(line[j+3]);
+        if (d1 >= 0 && d2 >= 0) {
+            *v = (uint32_t)((d1 << 4) | d2);
+            return (*v > 0x7F) ? -1 : j + 4;
+        }
+    }
+    *v = line[j];
+    return j + 1;
+}
+
 static int read_operand(const uint32_t *line, int linelen, int i,
                         uint32_t *buf, int bufmax, int *used)
 {
     int n = 0, j;
 
     if (i >= linelen) return -1;
+    /* hashcat \xHH escape (lowercase x, exactly two hex digits) on a character
+     * operand, matching the byte engine's pre-decode so i/o/s/@/!/( / ) /=/% and
+     * the rest honour it.  ASCII only: a byte >= 0x80 is not a codepoint, so it
+     * is refused here exactly as the $/^ case does rather than invented as
+     * U+00NN.  Octal and \X stay $/^-only (not handled here), and s9\ / s\1 are
+     * untouched because they are not backslash + x + two hex digits. */
+    if (line[i] == '\\' && i + 3 < linelen && line[i+1] == 'x') {
+        int d1 = hexval32(line[i+2]), d2 = hexval32(line[i+3]);
+        if (d1 >= 0 && d2 >= 0) {
+            uint32_t v = (uint32_t)((d1 << 4) | d2);
+            if (v > 0x7F) return -1;              /* byte != codepoint: refuse */
+            if (bufmax < 1) return -1;
+            buf[0] = v; *used = 4; return 1;
+        }
+    }
     if (line[i] != RULE32_QUOTE || Rule32LiteralQuotes) {
         if (bufmax < 1) return -1;
         buf[0] = line[i]; *used = 1; return 1;
@@ -810,9 +865,16 @@ static int read_class_operand(const uint32_t *line, int linelen, int i,
          * could not mean two different things in the two engines; now it means
          * the same thing, because both consult rule_class_byte() and the one
          * shared membership table in rule_ops.h. */
-        if (i + 1 >= linelen) return -1;
-        {   unsigned char cb = rule_class_byte((char)line[i + 1], 0);
-            if (!cb) return -1;
+        /* A `?` with no class letter after it -- end of rule, a space, any
+         * other character -- is a literal `?`, as ruleproc.c reads it. */
+        {   unsigned char cb = (i + 1 < linelen && line[i + 1] < 128u)
+                ? rule_class_byte((char)line[i + 1], 0) : 0;
+            if (!cb) {
+                if (bufmax < 1) return -1;
+                buf[0] = (uint32_t)'?';
+                *used = 1;
+                return 1;
+            }
             if (clsp) *clsp = cb;
             *used = 2; return 1; }
     }
@@ -873,10 +935,8 @@ static int packrule32_pass(const uint32_t *line, int linelen,
             case ']': EMIT(RULE_OP_DROP_LAST);  i++; break;
             case 'k': EMIT(RULE_OP_SWAP_FRONT); i++; break;
             case 'K': EMIT(RULE_OP_SWAP_BACK);  i++; break;
-            case 'S': EMIT(RULE_OP_S_SPECIAL); i++; break;
             case 'H': EMIT(RULE_OP_HEX_UPPER); i++; break;
             case 'h': EMIT(RULE_OP_HEX_LOWER); i++; break;
-            case '#': EMIT(RULE_OP_HASH_EXIT); i++; break;
             case ' ':  EMIT(RULE_OP_NOOP_SP);  i++; break;
             case '\t': EMIT(RULE_OP_NOOP_TAB); i++; break;
 
@@ -1001,14 +1061,14 @@ static int packrule32_pass(const uint32_t *line, int linelen,
                     int adv = 2;                     /* verb + backslash */
                     if (i + 2 < linelen) {
                         uint32_t c2 = line[i+2];
-                        if (c2 == 'x' || c2 == 'X') {
-                            int d1 = -1, d2 = -1;
-                            if (i + 4 < linelen) {
-                                d1 = hexval32(line[i+3]);
-                                d2 = hexval32(line[i+4]);
-                            }
-                            if (d1 < 0 || d2 < 0) return RULE32_ERR_INVALID;
-                            v = (uint32_t)((d1 << 4) | d2);
+                        /* Exactly two hex digits, or it is not an escape
+                         * and falls to "anything else" below, as hashcat
+                         * and the byte engine read it. */
+                        if ((c2 == 'x' || c2 == 'X') && i + 4 < linelen
+                            && hexval32(line[i+3]) >= 0
+                            && hexval32(line[i+4]) >= 0) {
+                            v = (uint32_t)((hexval32(line[i+3]) << 4)
+                                           | hexval32(line[i+4]));
                             if (v > 0x7F) return RULE32_ERR_INVALID;
                             adv = 5;
                         } else if (c2 >= '0' && c2 <= '3'
@@ -1323,6 +1383,38 @@ static int packrule32_pass(const uint32_t *line, int linelen,
             case 'Z': EMIT(RULE_OP_DUP_LAST);  POSARG; break;
             case 'p': EMIT(RULE_OP_REPEAT);    POSARG; break;
 
+            /* John `AN"STR"`, hashcat 8.1.0 RULE_OP_MANGLE_INSERT_STRING:
+             * insert STR at cluster position N, or append it when N is z.
+             * The character after N is the delimiter and its next occurrence
+             * closes STR, so A2"xy", A2/xy/ and A2.xy. are one rule; there is
+             * no doubled-delimiter escape.  \xHH is decoded before the
+             * delimiter is compared, as hashcat does, so an escaped delimiter
+             * still closes the string.  It packs as this engine's own string
+             * primitives, INSERT_STR or APPEND_MULTI, whose semantics are the
+             * byte engine's RULE_OP_INSERT_STRING.  An empty STR is a no-op. */
+            case 'A': {
+                uint32_t sb[255], dl, v; int sn = 0, p, j, k, closed = 0;
+                NEED(2);
+                if (line[i+1] == 'z') p = -2;
+                else if ((p = pos_of(line[i+1])) < 0) return RULE32_ERR_INVALID;
+                j = a_char(line, linelen, i+2, &dl);
+                if (j < 0) return RULE32_ERR_INVALID;
+                while (j < linelen) {
+                    j = a_char(line, linelen, j, &v);
+                    if (j < 0) return RULE32_ERR_INVALID;
+                    if (v == dl) { closed = 1; break; }
+                    if (sn >= 255) return RULE32_ERR_INVALID;   /* as the byte engine */
+                    sb[sn++] = v;
+                }
+                if (!closed) return RULE32_ERR_INVALID;
+                if (sn == 0) EMIT(RULE_OP_NOOP);
+                else if (p == -2) { EMIT(RULE32_OP_APPEND_MULTI); EMIT(sn);
+                                    for (k = 0; k < sn; k++) EMIT(sb[k]); }
+                else { EMIT(RULE32_OP_INSERT_STR); EMIT(p); EMIT(sn);
+                       for (k = 0; k < sn; k++) EMIT(sb[k]); }
+                i = j; break;
+            }
+
             case 'i': {  /* iNX -- insert X at cluster position N */
                 uint32_t ob[512]; int used = 0, on, k, p;
                 NEED(2);
@@ -1404,6 +1496,243 @@ int packrule32(const uint32_t *line, int linelen, uint32_t *out, int outmax)
     rc = packrule32_pass(line, linelen, out, outmax);
     Rule32LiteralQuotes = 0;
     return rc;
+}
+
+/* rule32_peak_bound -- the UTF-32 twin of gpu_rule_peak_bound() in ruleproc.c:
+ * an upper bound, in UTF-8 BYTES, on the candidate at every step while the
+ * device UTF-32 walker (gpu/gpu_u32_walker.inc) runs this packed rule.  At
+ * each step the candidate, encoded, is at most g*in + a bytes, in being the
+ * byte length of the word.
+ *
+ * Bytes, not codepoints, because the limit it is checked against is a byte
+ * count and a codepoint is one to four of them.  So beyond what the byte
+ * engine's bound counts:
+ *   - a case mapping can grow the bytes of the word: U+0390, two bytes,
+ *     uppercases to three two-byte codepoints.  Case maps do NOT compound:
+ *     over every codepoint and every chain of up to four case verbs (u l c C
+ *     t E T), the output is at most 3x the bytes of the codepoint the chain
+ *     started from (measured 2026-12-12, worst U+0390).  So the case verbs
+ *     multiply the WHOLE bound by 4 once, at the end, however many there are
+ *     -- multiplying per verb made a ten-toggle rule unboundable;
+ *   - a literal costs its UTF-8 length, not 1;
+ *   - positions count CLUSTERS, which can be any length, so an op that copies
+ *     "N clusters" is bounded by the candidate itself, never by N;
+ *   - + - L R . , change one codepoint, up to 3 bytes longer.
+ * The memory register is a second bound, empty at the start, as in the walker.
+ *
+ * n is packrule32's return value.  Returns 1 with *g and *a set, or 0 for an
+ * opcode it does not model, a truncated stream, or a bound too large to be
+ * useful; the caller then sends every pair of the rule to the CPU. */
+static int r32_u8len(uint32_t cp)
+{
+    return cp < 0x80u ? 1 : cp < 0x800u ? 2 : cp < 0x10000u ? 3 : 4;
+}
+
+int rule32_peak_bound(const uint32_t *p, int n, int *g_out, int *a_out)
+{
+    long long g = 1, a = 0, mg = 0, ma = 0, pg = 1, pa = 0;
+    int k = 0, i, cased = 0;
+
+#define P32_OPS(c) do { if (k + (c) > n) return 0; } while (0)
+    while (k < n) {
+        uint32_t op = p[k++];
+        if (op == RULE32_END) break;
+        switch (op) {
+            /* no operand, length-preserving or shrinking */
+            case RULE_OP_NOOP: case RULE_OP_NOOP_SP: case RULE_OP_NOOP_TAB:
+            case RULE_OP_MEM_REJ: case RULE_OP_REVERSE:
+            case RULE_OP_ROT_L: case RULE_OP_ROT_R:
+            case RULE_OP_DROP_FIRST: case RULE_OP_DROP_LAST:
+            case RULE_OP_SWAP_FRONT: case RULE_OP_SWAP_BACK:
+                break;
+            /* whole-word case verbs */
+            case RULE_OP_LOWER: case RULE_OP_UPPER: case RULE_OP_CAP:
+            case RULE_OP_CAP_INV: case RULE_OP_TOGGLE: case RULE_OP_TITLE_SP:
+                cased = 1;
+                break;
+            case RULE_OP_DUP: case RULE_OP_REFLECT: case RULE_OP_DUP_EACH:
+            case RULE_OP_HEX_LOWER: case RULE_OP_HEX_UPPER:
+                g *= 2; a *= 2;
+                break;
+            case RULE_OP_MEM_STORE:
+                mg = g; ma = a;
+                break;
+            case RULE_OP_MEM_APP: case RULE_OP_MEM_PRE:
+                g += mg; a += ma;
+                break;
+            /* one operand, length-preserving or shrinking */
+            case RULE_OP_REJ_LEN_NE: case RULE_OP_REJ_LEN_GE: case RULE_OP_REJ_LEN_LE:
+            case RULE_OP_REJ_HAS: case RULE_OP_REJ_NHAS:
+            case RULE_OP_REJ_FIRST: case RULE_OP_REJ_LAST:
+            case RULE_OP_PURGE: case RULE_OP_DEL_AT: case RULE_OP_TRUNC:
+            case RULE_OP_PURGE_CLASS: case RULE_OP_REJ_HAS_CLASS:
+            case RULE_OP_REJ_NHAS_CLASS: case RULE_OP_REJ_FIRST_CLASS:
+            case RULE_OP_REJ_LAST_CLASS:
+                P32_OPS(1); k += 1;
+                break;
+            /* one operand, one codepoint rewritten: up to 3 bytes more */
+            case RULE_OP_INC: case RULE_OP_DEC:
+            case RULE_OP_BIT_SHL: case RULE_OP_BIT_SHR:
+            case RULE_OP_REPL_NEXT: case RULE_OP_REPL_PREV:
+                P32_OPS(1); k += 1;
+                a += 3;
+                break;
+            /* one operand, case verbs */
+            case RULE_OP_TOGGLE_AT: case RULE_OP_TITLE_SEP:
+            case RULE_OP_TITLE_CLASS: case RULE_OP_TITLE_CLASS_HC:
+                P32_OPS(1); k += 1;
+                cased = 1;
+                break;
+            case RULE_OP_APPEND: case RULE_OP_PREPEND:
+                P32_OPS(1);
+                a += r32_u8len(p[k]);
+                k += 1;
+                break;
+            /* N more copies of a cluster, or of the word */
+            case RULE_OP_DUP_FIRST: case RULE_OP_DUP_LAST: case RULE_OP_REPEAT:
+                P32_OPS(1);
+                if (p[k] > 0) {
+                    if (p[k] > 65535u) return 0;
+                    g *= (long long)p[k] + 1; a *= (long long)p[k] + 1;
+                }
+                k += 1;
+                break;
+            /* N clusters copied: at most the word again */
+            case RULE_OP_DUP_PREFIX: case RULE_OP_DUP_SUFFIX:
+                P32_OPS(1); k += 1;
+                g *= 2; a *= 2;
+                break;
+            /* two operands, length-preserving or shrinking */
+            case 0x3d: case 0x25:
+            case RULE_OP_SWAP_AT: case RULE_OP_EXTRACT: case RULE_OP_OMIT:
+            case RULE_OP_REJ_AT_CLASS: case RULE_OP_REJ_CNT_CLASS:
+                P32_OPS(2); k += 2;
+                break;
+            /* sXY / s?CY: every match, at least one byte, becomes Y */
+            case RULE_OP_SUB: case RULE_OP_SUB_CLASS:
+                P32_OPS(2);
+                i = r32_u8len(p[k + 1]);
+                g *= i; a *= i;
+                k += 2;
+                break;
+            case RULE_OP_INSERT: case RULE_OP_OVERWRITE:
+                P32_OPS(2);
+                a += r32_u8len(p[k + 1]);
+                k += 2;
+                break;
+            /* vNX: X after every N clusters, N >= 1 */
+            case RULE_OP_DIV_INSERT:
+                P32_OPS(2);
+                if (p[k] > 0) {
+                    long long add = ((long long)r32_u8len(p[k + 1]) + p[k] - 1) / p[k];
+                    g += g * add; a += a * add;
+                }
+                k += 2;
+                break;
+            case RULE_OP_TOGGLE_SEP:
+                P32_OPS(2); k += 2;
+                cased = 1;
+                break;
+            case RULE_OP_MEM_INSERT:
+                P32_OPS(3); k += 3;
+                g += mg; a += ma;
+                break;
+            case RULE_OP_REPLACE_NTH:
+                P32_OPS(3);
+                a += r32_u8len(p[k + 2]);
+                k += 3;
+                break;
+            /* counted literal runs */
+            case RULE32_OP_APPEND_MULTI: case RULE32_OP_PREPEND_MULTI: {
+                uint32_t cnt;
+                P32_OPS(1); cnt = p[k++];
+                P32_OPS((int)cnt);
+                for (i = 0; i < (int)cnt; i++) a += r32_u8len(p[k + i]);
+                k += (int)cnt;
+                break;
+            }
+            /* N"F""T": one match replaced */
+            case RULE32_OP_NTH_STR: {
+                uint32_t fn, tn;
+                P32_OPS(2); k += 1; fn = p[k++];
+                P32_OPS((int)fn + 1); k += (int)fn; tn = p[k++];
+                P32_OPS((int)tn);
+                for (i = 0; i < (int)tn; i++) a += r32_u8len(p[k + i]);
+                k += (int)tn;
+                break;
+            }
+            /* s"F""T": every match of fn codepoints (>= fn bytes) becomes T */
+            case RULE32_OP_SUB_STR: {
+                uint32_t fn, tn;
+                long long tb = 0;
+                P32_OPS(1); fn = p[k++];
+                if (fn < 1) return 0;
+                P32_OPS((int)fn + 1); k += (int)fn; tn = p[k++];
+                P32_OPS((int)tn);
+                for (i = 0; i < (int)tn; i++) tb += r32_u8len(p[k + i]);
+                k += (int)tn;
+                tb = (tb + fn - 1) / fn;
+                if (tb > 1) { g *= tb; a *= tb; }
+                break;
+            }
+            case RULE32_OP_PURGE_STR:
+            case RULE32_OP_REJ_HAS_STR: case RULE32_OP_REJ_NHAS_STR:
+            case RULE32_OP_REJ_FIRST_STR: case RULE32_OP_REJ_LAST_STR: {
+                uint32_t fn;
+                P32_OPS(1); fn = p[k++];
+                P32_OPS((int)fn); k += (int)fn;
+                break;
+            }
+            case RULE32_OP_INSERT_STR: case RULE32_OP_OVERW_STR: {
+                uint32_t sn;
+                P32_OPS(2); k += 1; sn = p[k++];
+                P32_OPS((int)sn);
+                for (i = 0; i < (int)sn; i++) a += r32_u8len(p[k + i]);
+                k += (int)sn;
+                break;
+            }
+            case RULE32_OP_DIV_INS_STR: {
+                uint32_t x, sn;
+                long long sb = 0;
+                P32_OPS(2); x = p[k++]; sn = p[k++];
+                P32_OPS((int)sn);
+                for (i = 0; i < (int)sn; i++) sb += r32_u8len(p[k + i]);
+                k += (int)sn;
+                if (x > 0) {
+                    long long add = (sb + x - 1) / x;
+                    g += g * add; a += a * add;
+                }
+                break;
+            }
+            case RULE32_OP_TOGGLE_SEP_STR: {
+                uint32_t sn;
+                P32_OPS(2); k += 1; sn = p[k++];
+                P32_OPS((int)sn); k += (int)sn;
+                cased = 1;
+                break;
+            }
+            case RULE32_OP_TITLE_SEP_STR: {
+                uint32_t sn;
+                P32_OPS(1); sn = p[k++];
+                P32_OPS((int)sn); k += (int)sn;
+                cased = 1;
+                break;
+            }
+            default:
+                return 0;
+        }
+        if (g > pg) pg = g;
+        if (a > pa) pa = a;
+        if (pg > 65535 || pa > 65535 || mg > 65535 || ma > 65535) return 0;
+    }
+#undef P32_OPS
+    if (cased) {            /* see the case-verb note above */
+        pg *= 4; pa *= 4;
+        if (pg > 65535 || pa > 65535) return 0;
+    }
+    *g_out = (int)pg;
+    *a_out = (int)pa;
+    return 1;
 }
 
 /* "Alphabetic" for the two capitalize verbs. ruleproc.c tests [A-Za-z];
@@ -2221,20 +2550,27 @@ int applyrule32(const uint32_t *rule, const uint32_t *in, int inlen,
              * These two verbs take no position operand, so cluster semantics
              * here are unambiguous: there is no index for a caller to have
              * meant in codepoints. */
+            /* A run of [ or ] is one operation: k drops cost one shift and one
+             * cluster walk, not k of each. cl_next looks only forward, so the
+             * start of cluster k is where k single drops would leave the front,
+             * and cutting at a cluster boundary leaves the clusters before it
+             * as they were. */
             case RULE_OP_DROP_FIRST: {
-                int e;
+                int e, k = 1;
+                while (*rule == RULE_OP_DROP_FIRST) { k++; rule++; }
                 if (!len) break;
-                e = cl_next(buf, len, 0);
+                e = cl_start(buf, len, k);
                 for (i = 0; i + e < len; i++) buf[i] = buf[i + e];
                 len -= e;
                 break;
             }
 
             case RULE_OP_DROP_LAST: {
-                int nc;
+                int nc, k = 1;
+                while (*rule == RULE_OP_DROP_LAST) { k++; rule++; }
                 if (!len) break;
                 nc = cl_count(buf, len);
-                len = cl_start(buf, len, nc - 1);
+                len = cl_start(buf, len, nc > k ? nc - k : 0);
                 break;
             }
 
@@ -2397,23 +2733,6 @@ int applyrule32(const uint32_t *rule, const uint32_t *in, int inlen,
             case RULE_OP_NOOP_TAB:
                 break;
 
-            /* `#` stops rule processing and emits the buffer as it stands.
-             * ruleproc.c reaches this by `goto fast_exit`, which skips the
-             * remainder of the rule but still copies the word out -- it is an
-             * early return, not a rejection. */
-            case RULE_OP_HASH_EXIT:
-                goto rule_done;
-
-            /* `S`. Not hashcat's; an mdxfind extension that replaces every
-             * 'a'/'A' with a literal newline (0x0A). ASCII-only in ruleproc.c
-             * and deliberately left ASCII-only here: the verb names a byte
-             * value, so widening it to every codepoint that looks like an `a`
-             * would change which words it fires on. */
-            case RULE_OP_S_SPECIAL:
-                for (i = 0; i < len; i++)
-                    if (buf[i] == 'a' || buf[i] == 'A') buf[i] = 0x0a;
-                break;
-
             /* `vXc` -- insert c after every X codepoints. ruleproc.c writes
              * this as a backwards in-place shuffle that breaks as soon as the
              * read and write pointers meet; the form below is the same output
@@ -2547,9 +2866,11 @@ int applyrule32(const uint32_t *rule, const uint32_t *in, int inlen,
                 for (i = 0; i < len; i++) {
                     uint32_t c = buf[i];
                     if (RULE_CLASS_MATCH_CP(cb, c)) { st = 0; continue; }
-                    if (st == 0) { st = 1;
-                        if (c >= 'a' && c <= 'z') buf[i] = c ^ 0x20; }
-                    else { if (c >= 'A' && c <= 'Z') buf[i] = c ^ 0x20; }
+                    /* Unicode case, as E and e use, and as the device
+                     * walker does: an ASCII-only test here left a non-ASCII
+                     * letter uncased, and the two engines disagreed. */
+                    if (st == 0) { st = 1; buf[i] = cp_upper(c, turkish, &amb); }
+                    else buf[i] = cp_lower(c, turkish, &amb);
                 }
                 break; }
 
@@ -2564,8 +2885,8 @@ int applyrule32(const uint32_t *rule, const uint32_t *in, int inlen,
                     uint32_t c = buf[i];
                     int this_up = up;
                     up = RULE_CLASS_MATCH_CP(cb, c) ? 1 : 0;
-                    if (c >= 'A' && c <= 'Z') { c ^= 0x20; buf[i] = c; }
-                    if (this_up && c >= 'a' && c <= 'z') buf[i] = c ^ 0x20;
+                    buf[i] = this_up ? cp_upper(c, turkish, &amb)
+                                     : cp_lower(c, turkish, &amb);
                 }
                 break; }
 

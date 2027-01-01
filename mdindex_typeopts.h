@@ -2,8 +2,8 @@
 #ifndef MDINDEX_TYPEOPTS_H
 #define MDINDEX_TYPEOPTS_H
 
-#define MDX_MAXJOB 1062
-#define MDX_NTYPEOPT 1062
+#define MDX_MAXJOB 1070
+#define MDX_NTYPEOPT 1070
 
 static const unsigned char Typeopt_flags[MDX_MAXJOB + 1] = {
     [1] = 2,
@@ -1068,6 +1068,14 @@ static const unsigned char Typeopt_flags[MDX_MAXJOB + 1] = {
     [1060] = 102,
     [1061] = 37,
     [1062] = 2,
+    [1063] = 66,
+    [1064] = 2,
+    [1065] = 2,
+    [1066] = 38,
+    [1067] = 38,
+    [1068] = 38,
+    [1069] = 38,
+    [1070] = 38,
 };
 
 #endif

@@ -139,7 +139,9 @@ mdindex.o: mdindex.c mdindex_typeopts.h mdindex_hxcat.h john_map.h \
 	$(CC) $(CFLAGS) -DHX_STANDALONE -DHX_HAS_KDF \
 	      -Wno-deprecated-declarations -c mdindex.c
 
-mdindex_bridge.o: mdindex_bridge.c hx_vm.h md6.h
+# hx_types.h holds the hx functions hashpipe, mdxfind and mdindex share. One
+# source file per program includes it, and make does not follow includes.
+mdindex_bridge.o: mdindex_bridge.c hx_types.h hx_vm.h md6.h
 	$(CC) $(CFLAGS) -Wno-deprecated-declarations -c mdindex_bridge.c
 
 userdef.o: userdef.c userdef.h hx_vm.h
@@ -183,7 +185,7 @@ hx_compile.o: hx_compile.c hx_ast.h hx_vm.h
 hx_vm.o: hx_vm.c hx_vm.h
 	$(CC) $(CFLAGS) -c hx_vm.c
 
-hx_func_sa.o: hx_func.c hx_vm.h
+hx_func_sa.o: hx_func.c hx_vm.h hx_conv_tables.h
 	$(CC) $(CFLAGS) -DHX_STANDALONE -DHX_HAS_KDF -c hx_func.c -o hx_func_sa.o
 
 hx.tab.o: hx.tab.c hx_ast.h
@@ -198,7 +200,7 @@ ruleproc32.o: ruleproc32.c ruleproc32.h rule_ops.h latin_case.h combining.h
 classify_utf8.o: classify_utf8.c classify_utf8.h
 	$(CC) $(CFLAGS) -std=gnu99 -c classify_utf8.c
 
-mdindex: $(OBJS) $(LM)
+mdindex: $(OBJS) $(LM) $(LIBDIR)/argon2/argon2.a
 	$(CC) $(LDFLAGS) -o mdindex $(OBJS) $(YESCRYPT_OBJS) $(LIBS) $(LDEXTRA)
 
 # lm.a, the LAN Manager hash.  LGPL, Christopher R. Hertel -- see lm/ for

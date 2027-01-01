@@ -106,8 +106,20 @@
  * went to v3, and called all 16,777,216 buckets unsorted on a good index.
  *
  *
- * $Revision: 1.39 $
+ * $Revision: 1.43 $
  * $Log: mdindex.c,v $
+ * Revision 1.43  2027/01/01 21:31:14  dlr
+ * Read back a types line of any length the manifest can hold. It was cut at 4096 bytes, so an index built with -H all could not be opened for lookup or update. Existing indexes open unchanged.
+ *
+ * Revision 1.42  2026/12/13 17:25:48  dlr
+ * hx convert: charset editions. Names take a producer and edition (cp1252@windows/xp, cp1252@windows/10.0.19045) or a table fingerprint (cp1252#fp); without a producer a name is hx's own table, the Windows 10 one. Editions resolve by name, alias or version range (10.0 and 10.0.19045 and later are the 10 edition); a producer whose editions differ on the page is an error listing them. Encoding names fold ASCII case, hyphen, underscore and space; every iconv alias is accepted. charsets() takes family@*, *@producer[/edition], *@std, *@* and producers. Windows 95, 98, XP, 7, 8.1, 10, 11 and 11 IoT measured with wincpdump (kernel32 MultiByteToWideChar/WideCharToMultiByte); 10 = 11 = 11 IoT = the base tables, both directions, strict and best-fit; 95 has no strict encode. OP_CONVERT carries fvar/tvar, 0 for the base table, so every stable id is unchanged. Verified: ednames 8750 spellings x directions, 0 failures; h8rt 0 wrong; the full proof identical to the pre-change baseline; hashpipe -T 1069 passed.
+ *
+ * Revision 1.41  2026/11/26 16:52:36  dlr
+ * NTLMH is a native two-reading arm, and a reopened index puts its types back in manifest order. NTLMH (e786, also -H NTLMH and hashcat 1000) was built from its catalog expression md4(utf16le(pass)), which is only its first reading: the zero-extend digest of a non-ASCII word, the reading that distinguishes NTLMH, was never indexed, and md4 of the empty string was filed under every ill-formed word, because utf16le() is empty for such input. h_ntlmh reproduces mdxfind's JOB_NTLMH: the UTF-8 reading, refused for ill-formed input, and every byte zero-extended, one digest for an all-ASCII word, the word reported verbatim, no iteration (NTLMHx02 is refused, and -i skips it as it does NTLM). It lives in a new Xnative table of native arms outside the default set, chosen by name, by job, by hashcat mode and under -H all. An index built before this keeps its hxtype row and so the expression it was built with; a types-line name with no row is the native arm. Separately, records store their type as a position in the manifest types line, which is written in build order, but reading it added the native arms as the line was parsed and the hx types as their rows arrived, so an index whose -H named an hx type before a native read back with positions swapped and update compared new records against the wrong type: -H 1000,0 re-read 1,000 already-indexed lines as 2,000 new records. manifest_types_done now restores types-line order. Verified on a 2,000,000-word list: of 6,196 NTLMH digests mdxfind -z gives for a 5,300-word sample, 6,196 are found, the same set exactly, where 887 were missing before; every other type's hits are identical to before; update after appending 1,000 already-indexed lines and 2 new words adds 5 records for -H 1000,0, 4 for -H e232,0 and 0,e232, and 17 for an eight-type set; check all clean; selftest 86 checks pass, including four new NTLMH vectors from mdxfind.
+ *
+ * Revision 1.40  2026/11/26 16:24:34  dlr
+ * Lookup fetch-and-verify runs in parallel (lever 1): the sorted candidate array is split into group-aligned ranges, each worker with its own line, unwrap and TESTVEC buffers, hx VM and output vector; reads are positional pread on descriptors opened before launch; output and the stale ALERT are serialized; emit order is no longer locator order. Readahead (lever 2): each worker hints the next 64 source locators (posix_fadvise WILLNEED, or F_RDADVISE on macOS, a no-op elsewhere) so the drive has many reads in flight instead of one synchronous read per hit. Source descriptors open through one src_fd() shared by fetch and prefetch. progs_same_but_role compares OP_CONVERT by its four operands, so two different conversions never compare as the same program.
+ *
  * Revision 1.39  2026/11/12 21:28:37  dlr
  * Blocked Bloom filter, index.flt, so a whole-key miss is answered without probing index.rec. 4KB header (magic MDIXFLT1, version, page bits, k, page size, nrec, index.rec mtime) then 2^pb 4KB pages; the top pb key bits pick the page, k=6 bit positions by double hashing within it, sized to at least 9 bits per key (pb capped at 24), about 1.3% false positives. Built from the index itself in one sequential pass over index.rec and index.dir: new command filter, and build and compact rewrite it. mmapped MADV_RANDOM, so a query touches one page. Covers index.rec only, the overlay is always probed. Used only when the header nrec and mtime match the current index.rec, otherwise a NOTE and lookup proceeds without it. Partial-key queries bypass it. info reports it, check tests every key against it and counts a failure as a fault, -v reports rejections. Selftest section filter covers rejection rate, hits, partial bypass, a zeroed filter and a stale one. Measured on 15.09G records, 13,709 absent SHA1: 115.3s without, 63.1s with the filter on the Fusion HDD tier, 5.85s with the index on SSD; 13,533 rejected, 176 probed. Building the 17.2GB filter took 1,355s.
  *
@@ -479,7 +491,7 @@
  * hashpipe supplies through its workspace-bound compute_* functions,
  * which mdindex cannot use.  Without them 220 of 571 indexable
  * expressions do not compile. */
-extern int mdindex_bridges_register(void);
+extern void hx_types_register(void);
 /* Generated, never checked in: tools/gen_typeopts.sh extracts mdxfind's
  * TypeOpts[] and tools/gen_hxcat.py slims codegen/hx_specs_data.c down to
  * eN, name and expression.  Eligibility is then a PREDICATE over those two
@@ -542,7 +554,7 @@ int getentropy(void *buf, size_t buflen)
 #define DEVNULL "/dev/null"
 #endif
 
-static char *Version = "$Header: /Users/dlr/src/mdfind/RCS/mdindex.c,v 1.39 2026/11/12 21:28:37 dlr Exp dlr $";
+static char *Version = "$Header: /Users/dlr/src/mdfind/RCS/mdindex.c,v 1.43 2027/01/01 21:31:14 dlr Exp dlr $";
 static const char *Prog = "mdindex";
 
 extern void qsort_mt(void *a, size_t n, size_t es,
@@ -643,6 +655,14 @@ _Static_assert(KEYSZ > 8, "dedup narrower than 72 bits silently drops one "
  * larger than Nrec * RECSZ * IOPS / SEQBW queries. */
 #define RND_IOPS        340.0
 #define SEQ_BYTES_SEC   299.0e6
+
+/* Lookup readahead (lever 2).  The fetch loop issues one synchronous pread
+ * per hit, which pins an SSD to its queue-depth-1 IOPS -- the ceiling behind
+ * the observed 2.4K hits/s on SSD vs 130 on HDD.  We hint the next PFAHEAD
+ * source locators (already sorted by file,offset) so the drive has many
+ * reads in flight; PFSPAN matches fetch_line's initial read length. */
+#define PFAHEAD         64
+#define PFSPAN          65536
 
 #define FATAL(...) do {                                                   \
         fprintf(stderr, "FATAL %s:%d: ", __FILE__, __LINE__);             \
@@ -1154,6 +1174,50 @@ static int h_ntlm(const unsigned char *p, int n, struct hout *o)
     return nout;
 }
 
+/* NTLMH (e786) is mdxfind's other NTLM, and it has TWO readings, exactly as
+ * mdxfind.c's JOB_NTLMH arm computes them: the word read as UTF-8 and
+ * converted to UTF-16LE, and every byte zero-extended to 16 bits.  The
+ * UTF-8 reading is REFUSED for a word that is not well-formed UTF-8 --
+ * mdxfind emits nothing for it -- while the zero-extend reading is always
+ * defined.  Below 0x80 the two are the same bytes, so an all-ASCII word
+ * gives one digest.  Both readings report the word verbatim, as mdxfind
+ * does.
+ *
+ * It cannot be an hx type.  Its catalog expression, md4(utf16le(pass)), is
+ * only the first reading, so a build from it never indexed the zero-extend
+ * digest of a non-ASCII word -- the reading that distinguishes NTLMH -- and
+ * it filed md4 of the empty string under every ill-formed word, because
+ * utf16le() is empty for such input and md4("") is still a digest.  Both
+ * were measured: of 6,196 NTLMH digests mdxfind gives for a 5,300-word
+ * sample, 887 were missing, every one the zero-extend reading of a
+ * non-ASCII word. */
+static int h_ntlmh(const unsigned char *p, int n, struct hout *o)
+{
+    static __thread struct ntlmbuf *b;
+    int nout = 0, L, i, ascii = 1;
+
+    if (n > NTLM_MAXLEN) return 0;          /* mdxfind breaks here too */
+    if (b == NULL) b = xmalloc(sizeof(*b));
+    for (i = 0; i < n; i++) if (p[i] >= 0x80) { ascii = 0; break; }
+
+    /* Reading 1, as UTF-8.  Ill-formed input is REFUSED, not shortened. */
+    L = utf8_to_utf16(p, n, b->w, (int)sizeof(b->w), b->u32,
+                      NTLM_MAXLEN + 16, UTF16_LE);
+    if (L >= 0) {
+        MD4(b->w, (size_t)L, o[nout].dig);
+        o[nout].plain = p; o[nout].plen = n; o[nout].verbatim = 1;
+        nout++;
+    }
+    if (ascii) return nout;     /* the two readings coincide */
+
+    /* Reading 2, every byte b as (b, 0x00). */
+    for (i = 0; i < n; i++) { b->w[2 * i] = p[i]; b->w[2 * i + 1] = 0; }
+    MD4(b->w, (size_t)n * 2, o[nout].dig);
+    o[nout].plain = p; o[nout].plen = n; o[nout].verbatim = 1;
+    nout++;
+    return nout;
+}
+
 /* The six native arms.  They stay native deliberately.  Every one of them
  * is reproduced exactly by an hx expression -- verified against the live
  * vectors -- but the production index was built by this code, and swapping
@@ -1171,6 +1235,33 @@ static const struct htype Defsix[] = {
     { "SHA1x01",   "sha1",   20, h_sha1,   1, 8,   1, NULL, NULL },
 };
 #define NDEFSIX ((int)(sizeof(Defsix) / sizeof(Defsix[0])))
+
+/* Native arms outside the default set: selected only when named.  A type is
+ * here when its catalog expression cannot reproduce mdxfind -- NTLMH has two
+ * readings and the expression one (see h_ntlmh). */
+static const struct htype Xnative[] = {
+    { "NTLMHx01",  "ntlmh",  16, h_ntlmh,  2, 786, 1, NULL, NULL },
+};
+#define NXNATIVE ((int)(sizeof(Xnative) / sizeof(Xnative[0])))
+
+static const struct htype *xnative_by_job(int job, int iters)
+{
+    int i;
+    for (i = 0; i < NXNATIVE; i++)
+        if (Xnative[i].job == job && Xnative[i].iters == iters)
+            return &Xnative[i];
+    return NULL;
+}
+
+static const struct htype *xnative_by_name(const char *p)
+{
+    int i;
+    for (i = 0; i < NXNATIVE; i++)
+        if (strcasecmp(p, Xnative[i].key) == 0 ||
+            strcasecmp(p, Xnative[i].name) == 0)
+            return &Xnative[i];
+    return NULL;
+}
 
 /* The selected set IS the table: there is no mask any more, because the
  * catalog is far wider than a machine word and a bitmask over 620 types
@@ -1649,6 +1740,13 @@ static int progs_same_but_role(const hx_program *a, const hx_program *b)
             if (x->u.call.entry != y->u.call.entry ||
                 x->u.call.nargs != y->u.call.nargs) return 0;
             break;
+        case OP_CONVERT:
+            /* a conversion is its four operands, never a role */
+            if (x->u.conv.from != y->u.conv.from || x->u.conv.to != y->u.conv.to ||
+                x->u.conv.policy != y->u.conv.policy ||
+                x->u.conv.premap != y->u.conv.premap ||
+                x->u.conv.fvar != y->u.conv.fvar || x->u.conv.tvar != y->u.conv.tvar) return 0;
+            break;
         case OP_PUSH_VAR: case OP_STORE: case OP_INC:
             if (x->u.slot != y->u.slot) return 0;
             break;
@@ -1993,6 +2091,7 @@ static int Maxiter = 1;
  */
 #define JOB_E_SQL5 259
 #define JOB_E_NTLM 369
+#define JOB_E_NTLMH 786     /* no Maxiter loop either: see h_ntlmh */
 
 /* SQL5 unrolled to depth n:  C(1) = pass,  C(k) = upper(sha1(C(k-1))),
  * and the digest reported at depth n is sha1(sha1_bin(C(n))).  Checked
@@ -2043,7 +2142,8 @@ static void sel_expand_iters(void)
          * The digest that form should have produced already has a correct
          * home: e496 MD4UTF16 declares the step md4(utf16le(PREV)) and
          * computes it right, and hashpipe verifies it under that name. */
-        if (Htype[i].job == JOB_E_NTLM) continue;
+        if (Htype[i].job == JOB_E_NTLM || Htype[i].job == JOB_E_NTLMH)
+            continue;
 
         if (Htype[i].fn != NULL) {
             /* A native arm is not iterated from an expression, but the
@@ -2207,8 +2307,19 @@ static void sel_from_list(const char *list)
         if (strcasecmp(p, "all") == 0) {
             int added = 0;
             for (i = 0; i < NHXCAT; i++) {
+                const struct htype *x;
                 if (!job_indexable(Hxcat[i].job) || Hxcat[i].expr == NULL)
                     continue;
+                /* A type with a native arm outside the default set is
+                 * built by that arm, never from its expression; at a depth
+                 * the arm does not have, mdxfind computes nothing. */
+                if (Hxcat[i].job == JOB_E_NTLMH) {
+                    if ((x = xnative_by_job(Hxcat[i].job, iters)) != NULL) {
+                        sel_add_native(x);
+                        added++;
+                    }
+                    continue;
+                }
                 added += sel_add_hx(Hxcat[i].job, Hxcat[i].name,
                                     Hxcat[i].expr, iters,
                                     Hxcat[i].first_iter, Hxcat[i].guard,
@@ -2227,6 +2338,10 @@ static void sel_from_list(const char *list)
                     break;
                 }
             if (i < NDEFSIX) continue;
+            if (xnative_by_name(p) != NULL) {
+                sel_add_native(xnative_by_name(p));
+                continue;
+            }
         }
 
         /* A John dynamic label.  john_map.h maps it to the hashpipe type
@@ -2302,6 +2417,14 @@ static void sel_from_list(const char *list)
                 break;
             }
         if (i < NDEFSIX) continue;
+        if (job == JOB_E_NTLMH) {
+            const struct htype *x = xnative_by_job(job, iters);
+            if (x == NULL)
+                FATAL("-H %s: NTLMH does not iterate -- mdxfind computes "
+                      "NTLMHx01 only", spelt);
+            sel_add_native(x);
+            continue;
+        }
 
         if (c == NULL) c = cat_by_job(job);
         if (c == NULL)
@@ -2678,11 +2801,12 @@ static void manifest_write(void)
  * agreeing.  A name that is neither is left for the hxtype rows to supply,
  * and manifest_types_done() is what notices if one never arrives. */
 static int Mtypes_wanted;
-static char Mtypes[4096];
+#define MANIFEST_LINE 262144          /* the longest manifest line read back */
+static char Mtypes[MANIFEST_LINE];
 
 static void manifest_types(const char *list)
 {
-    char  copy[4096];
+    static char copy[MANIFEST_LINE];
     char *p, *save = NULL;
 
     snprintf(Mtypes, sizeof(Mtypes), "%s", list);
@@ -2825,10 +2949,48 @@ static void manifest_hxguard(const char *row)
  * -- so it is fatal rather than a warning. */
 static void manifest_types_done(void)
 {
+    static char copy[MANIFEST_LINE];
+    char *p, *save = NULL;
+    int   pos, i;
+
+    /* A native arm outside the default set has no hxtype row: a name on the
+     * types line that no row supplied is that arm.  An index built before
+     * the arm existed DID write an hxtype row for the name, so it keeps the
+     * expression it was built with, and its records keep their meaning. */
+    snprintf(copy, sizeof(copy), "%s", Mtypes);
+    for (p = strtok_r(copy, ",", &save); p; p = strtok_r(NULL, ",", &save))
+        if (!sel_have(p) && xnative_by_name(p) != NULL)
+            sel_add_native(xnative_by_name(p));
+
     if (Mtypes_wanted && Nhtype < Mtypes_wanted)
         FATAL("manifest lists %d hash types (%s) but only %d could be "
               "reconstructed; the index holds records this build cannot "
               "verify", Mtypes_wanted, Mtypes, Nhtype);
+
+    /* Put the types back in types-line order.  A record stores its type as
+     * its POSITION in that list, and the list is written in build order,
+     * but reading it adds the native arms as the line is parsed and every
+     * hx type only when its row arrives.  So an index whose -H named an hx
+     * type before a native read back with the two swapped, and update
+     * compared each new record against the wrong type: measured, -H 1000,0
+     * re-read 1,000 already-indexed lines as 2,000 new records, while
+     * -H 0,1000 correctly found 0.  Lookup was unaffected only because it
+     * regenerates every type for every candidate. */
+    save = NULL;
+    snprintf(copy, sizeof(copy), "%s", Mtypes);
+    for (pos = 0, p = strtok_r(copy, ",", &save); p && pos < Nhtype;
+         p = strtok_r(NULL, ",", &save), pos++) {
+        for (i = pos; i < Nhtype; i++)
+            if (strcasecmp(Htype[i].name, p) == 0) break;
+        if (i == Nhtype)
+            FATAL("manifest types line names %s, which no row supplied", p);
+        if (i != pos) {
+            struct htype t = Htype[pos];
+            Htype[pos] = Htype[i];
+            Htype[i] = t;
+        }
+    }
+
 }
 
 static int manifest_read(int quiet)
@@ -2841,7 +3003,7 @@ static int manifest_read(int quiet)
      * does not fit is a hard error rather than a silent split -- half a
      * types line would otherwise look like a database holding half as many
      * types as it does. */
-    char  line[262144];
+    char  line[MANIFEST_LINE];
     FILE *f = fopen(pathcat("manifest"), "r");
 
     if (f == NULL) {
@@ -4307,20 +4469,15 @@ static void scan_all(const struct query *q, size_t nq)
 
 /* ---- fetching and reporting ---- */
 
-/* Read the line the locator points at.  Length is not stored: the line runs
- * to the next newline, and a $TESTVEC[] line is short in the file however
- * large it expands. */
-static int fetch_line(int fidx, unsigned long long off, char **out, size_t *outlen)
+/* Open (once) and return the descriptor for source file fidx.  The lazy -1
+ * init lives here so fetch_line and the readahead prefetch share one guard:
+ * Srcfd is reset to -1 at the end of index_map, but build calls emit_index
+ * BEFORE index_map and a zeroed Srcfd would mean descriptor 0, so a fetch on
+ * that path would pread() stdin.  Initialise where the array is USED, so no
+ * caller has to know the order and neither consumer can clobber a descriptor
+ * the other opened. */
+static int src_fd(int fidx)
 {
-    static char  *buf;
-    static size_t cap;
-    size_t want = 65536;
-
-    /* Srcfd is reset to -1 at the end of index_map, but build calls
-     * emit_index BEFORE index_map, and a zeroed Srcfd means descriptor 0:
-     * a fetch on that path would have pread() stdin and compared whatever
-     * came back.  Initialise where the array is USED, so no caller has to
-     * know the order. */
     static int inited;
     if (!inited) {
         int i;
@@ -4333,6 +4490,42 @@ static int fetch_line(int fidx, unsigned long long off, char **out, size_t *outl
         if (Srcfd[fidx] < 0)
             FATAL("open %s: %s", Files[fidx].path, strerror(errno));
     }
+    return Srcfd[fidx];
+}
+
+/* Hint the OS to begin reading the source bytes a coming locator points at,
+ * so the fetch loop runs above queue depth 1 instead of one synchronous read
+ * at a time.  Candidates are pre-sorted by (file,offset), so the hints march
+ * forward per file.  Purely advisory, and a no-op where the platform offers
+ * no readahead primitive (e.g. the Windows cross-build). */
+static void prefetch_loc(unsigned long long loc)
+{
+    int   fidx = (int)(loc >> OFFBITS);
+    off_t off  = (off_t)(loc & (MAXOFF - 1));
+    int   fd   = src_fd(fidx);
+#if defined(POSIX_FADV_WILLNEED)
+    (void)posix_fadvise(fd, off, PFSPAN, POSIX_FADV_WILLNEED);
+#elif defined(__APPLE__)
+    struct radvisory ra;
+    ra.ra_offset = off;
+    ra.ra_count  = PFSPAN;
+    (void)fcntl(fd, F_RDADVISE, &ra);
+#else
+    (void)fd; (void)off;
+#endif
+}
+
+/* Read the line the locator points at.  Length is not stored: the line runs
+ * to the next newline, and a $TESTVEC[] line is short in the file however
+ * large it expands. */
+static int fetch_line(int fidx, unsigned long long off,
+                      char **bufp, size_t *capp, char **out, size_t *outlen)
+{
+    char   *buf = *bufp;
+    size_t  cap = *capp;
+    size_t  want = 65536;
+    int     fd = src_fd(fidx);
+
     for (;;) {
         ssize_t n;
         char   *nl;
@@ -4340,8 +4533,9 @@ static int fetch_line(int fidx, unsigned long long off, char **out, size_t *outl
             cap = want + 1;
             buf = realloc(buf, cap);
             if (buf == NULL) FATAL("realloc %zu: %s", cap, strerror(errno));
+            *bufp = buf; *capp = cap;
         }
-        n = pread(Srcfd[fidx], buf, want, (off_t)off);
+        n = pread(fd, buf, want, (off_t)off);
         if (n < 0) FATAL("pread %s: %s", Files[fidx].path, strerror(errno));
         if (n == 0) return 0;
         nl = memchr(buf, '\n', (size_t)n);
@@ -4478,6 +4672,107 @@ static unsigned long long Hits, Asked, Nhashcalc, Nstale, Nskip;
 static double             Tsort, Tprobe, Tfetch;
 static int                Didscan;
 
+/* ---- parallel fetch + verify (lever 1) ---- */
+
+static pthread_mutex_t Outmtx = PTHREAD_MUTEX_INITIALIZER;
+
+struct fetchwork {
+    size_t             i0, i1;      /* candidate range [i0,i1), group-aligned */
+    struct query      *q;           /* query array (read-only)                */
+    unsigned char     *qmatched;    /* shared; a matched qi is set to 1       */
+    unsigned long long nhashcalc;   /* per-thread, summed by the caller       */
+    unsigned long long nstale;      /* per-thread, summed by the caller       */
+};
+
+/* One worker over a slice of the sorted candidate array.  Each has its own
+ * line buffer, unwrap buffer, TESTVEC buffer, hx VM and output vector -- the
+ * same per-thread set scatter_thread uses -- so md_unwrap and type_hash run
+ * concurrently exactly as they do on the build.  Reads are pread (positional,
+ * so a descriptor is safely shared) and the source fds are opened before
+ * launch, so a worker never races src_fd's lazy open.  Many reads in flight
+ * at once is the point: it lifts the drive off queue-depth-1, which read-ahead
+ * advice alone could not.  Output and the stale ALERT go through Outmtx so
+ * lines never interleave; emit order is no longer locator order, which no
+ * caller depends on (it was never input order). */
+static void *fetch_thread(void *arg)
+{
+    struct fetchwork  *w = arg;
+    size_t             i = w->i0, pf = w->i0;
+    unsigned long long pflast = ~0ULL;
+    char              *buf = NULL;
+    size_t             cap = 0;
+    unsigned char     *vb  = xmalloc(UNWRAPBUF);
+    unsigned char     *tvb = NULL;
+    struct hout       *v   = xmalloc(sizeof(*v) * (size_t)Maxvar);
+    hx_vm             *lvms = vms_new();
+
+    while (i < w->i1) {
+        unsigned long long loc  = Cand[i].loc;
+        unsigned long long off  = loc & (MAXOFF - 1);
+        int                fidx = (int)(loc >> OFFBITS);
+        char              *line;
+        size_t             llen, j = i, c;
+        const unsigned char *mp;
+        int                ml, t, k;
+        unsigned char     *cm;
+
+        /* Lever 2 readahead, bounded to this thread's own range. */
+        while (pf < w->i1 && pf < i + PFAHEAD) {
+            if (Cand[pf].loc != pflast) {
+                prefetch_loc(Cand[pf].loc);
+                pflast = Cand[pf].loc;
+            }
+            pf++;
+        }
+
+        while (j < w->i1 && Cand[j].loc == loc) j++;
+        if (!fetch_line(fidx, off, &buf, &cap, &line, &llen)) { i = j; continue; }
+        md_unwrap((const unsigned char *)line, llen, vb, UNWRAPBUF, &tvb,
+                  &mp, &ml, Files[fidx].path, off);
+
+        cm = calloc(j - i, 1);
+        if (cm == NULL) FATAL("out of memory");
+        for (t = 0; t < Nhtype; t++) {
+            int nv = type_hash(t, lvms, mp, ml, v);
+            w->nhashcalc += (unsigned)nv;
+            for (k = 0; k < nv; k++)
+                for (c = i; c < j; c++) {
+                    struct query *qq = &w->q[Cand[c].qi];
+                    if (qq->nbits > Htype[t].dlen * 8) continue;
+                    if (!digest_prefix_eq(v[k].dig, qq->d, qq->nbits)) continue;
+                    pthread_mutex_lock(&Outmtx);
+                    emit_hit(&Htype[t], &v[k], line, llen);
+                    pthread_mutex_unlock(&Outmtx);
+                    cm[c - i] = 1;
+                    w->qmatched[Cand[c].qi] = 1;   /* set-to-1: benign race */
+                }
+        }
+        /* The index matched the first KEYBITS of this query, so for a query
+         * no longer than that the line MUST regenerate to it. */
+        for (c = i; c < j; c++)
+            if (!cm[c - i] && w->q[Cand[c].qi].nbits <= KEYBITS) {
+                char nowhex[MAXDIG * 2 + 1];
+                bin2hex(w->q[Cand[c].qi].d,
+                        (w->q[Cand[c].qi].nbits + 7) / 8, nowhex);
+                pthread_mutex_lock(&Outmtx);
+                fprintf(stderr, "ALERT %s offset %llu no longer hashes to "
+                        "anything matching %s. The index does not match the "
+                        "file; rebuild.\n", Files[fidx].path, off, nowhex);
+                pthread_mutex_unlock(&Outmtx);
+                w->nstale++;
+            }
+        free(cm);
+        i = j;
+    }
+
+    free(buf);
+    free(vb);
+    free(tvb);
+    free(v);
+    vms_free(lvms);
+    return NULL;
+}
+
 static void run_batch(struct query *q, size_t nq)
 {
     unsigned char *qmatched;
@@ -4542,58 +4837,56 @@ static void run_batch(struct query *q, size_t nq)
     qmatched = calloc(nq, 1);
     if (qmatched == NULL) FATAL("out of memory");
 
-    for (i = 0; i < Ncand; ) {
-        static unsigned char *vb, *tvb;
-        static hx_vm         *lvms;
-        static struct hout   *v;
-        unsigned char *cm;
-        unsigned long long loc = Cand[i].loc;
-        unsigned long long off = loc & (MAXOFF - 1);
-        int    fidx = (int)(loc >> OFFBITS);
-        char  *line;
-        size_t llen, j = i, c;
-        const unsigned char *mp;
-        int ml, t, k;
+    /* Lever 1: fetch + verify in parallel.  The sorted candidates split into
+     * line-group-aligned slices, one per worker, so independent source reads
+     * are in flight at once -- what actually lifts an SSD above queue depth 1.
+     * Per-thread hashcalc/stale are summed after the join. */
+    if (Ncand > 0) {
+        int                t, nthr = Nthreads;
+        size_t            *b, s;
+        struct fetchwork  *w;
+        pthread_t         *th;
+        int                last = -1;
 
-        while (j < Ncand && Cand[j].loc == loc) j++;
-        if (!fetch_line(fidx, off, &line, &llen)) { i = j; continue; }
-        if (vb == NULL) vb = xmalloc(UNWRAPBUF);
-        if (v  == NULL) { v = xmalloc(sizeof(*v) * (size_t)Maxvar);
-                          lvms = vms_new(); }
-        md_unwrap((const unsigned char *)line, llen, vb, UNWRAPBUF, &tvb,
-                  &mp, &ml, Files[fidx].path, off);
+        if ((size_t)nthr > Ncand) nthr = (int)Ncand;
+        if (nthr < 1) nthr = 1;
 
-        cm = calloc(j - i, 1);
-        if (cm == NULL) FATAL("out of memory");
-        for (t = 0; t < Nhtype; t++) {
-            int nv;
-            nv = type_hash(t, lvms, mp, ml, v);
-            Nhashcalc += (unsigned)nv;
-            for (k = 0; k < nv; k++)
-                for (c = i; c < j; c++) {
-                    struct query *qq = &q[Cand[c].qi];
-                    if (qq->nbits > Htype[t].dlen * 8) continue;
-                    if (!digest_prefix_eq(v[k].dig, qq->d, qq->nbits)) continue;
-                    emit_hit(&Htype[t], &v[k], line, llen);
-                    cm[c - i] = 1;
-                    qmatched[Cand[c].qi] = 1;
-                }
+        /* Open every source descriptor first, single-threaded, so workers
+         * only pread and never race src_fd's lazy open.  Cand is sorted by
+         * (file,offset), so a file-index change marks a new source. */
+        for (s = 0; s < Ncand; s++) {
+            int fx = (int)(Cand[s].loc >> OFFBITS);
+            if (fx != last) { (void)src_fd(fx); last = fx; }
         }
-        /* The index matched the first KEYBITS of this query, so for a query
-         * no longer than that the line MUST regenerate to it.  If it does
-         * not, the line at that offset is not the line that was indexed. */
-        for (c = i; c < j; c++)
-            if (!cm[c - i] && q[Cand[c].qi].nbits <= KEYBITS) {
-                char nowhex[MAXDIG * 2 + 1];
-                bin2hex(q[Cand[c].qi].d, (q[Cand[c].qi].nbits + 7) / 8, nowhex);
-                fprintf(stderr, "ALERT %s offset %llu no longer hashes to "
-                        "anything matching %s. The index does not match the "
-                        "file; rebuild.\n", Files[fidx].path, off, nowhex);
-                Nstale++;
-            }
-        free(cm);
-        i = j;
+
+        /* Group-aligned boundaries: a locator group is read and verified
+         * once, so it must stay within one worker. */
+        b = xmalloc(sizeof(*b) * (size_t)(nthr + 1));
+        b[0] = 0; b[nthr] = Ncand;
+        for (t = 1; t < nthr; t++) {
+            s = Ncand * (size_t)t / (size_t)nthr;
+            while (s > 0 && s < Ncand && Cand[s].loc == Cand[s - 1].loc) s++;
+            if (s < b[t - 1]) s = b[t - 1];
+            b[t] = s;
+        }
+
+        w  = xmalloc(sizeof(*w)  * (size_t)nthr);
+        th = xmalloc(sizeof(*th) * (size_t)nthr);
+        for (t = 0; t < nthr; t++) {
+            w[t].i0 = b[t]; w[t].i1 = b[t + 1];
+            w[t].q = q; w[t].qmatched = qmatched;
+            w[t].nhashcalc = 0; w[t].nstale = 0;
+            if (pthread_create(&th[t], NULL, fetch_thread, &w[t]) != 0)
+                FATAL("pthread_create: %s", strerror(errno));
+        }
+        for (t = 0; t < nthr; t++) {
+            pthread_join(th[t], NULL);
+            Nhashcalc += w[t].nhashcalc;
+            Nstale    += w[t].nstale;
+        }
+        free(th); free(w); free(b);
     }
+
     for (i = 0; i < nq; i++) if (qmatched[i]) Hits++;
     free(qmatched);
     Tfetch += now() - t0;
@@ -5978,6 +6271,35 @@ static void cmd_selftest(void)
         }
     }
 
+    printf("\nNTLMH reads a word two ways, UTF-8 and zero-extend, as "
+           "mdxfind does:\n");
+    {
+        struct hout v[MAXVAR];
+        const struct htype *x = xnative_by_job(JOB_E_NTLMH, 1);
+        char h0[33], h1[33];
+        int  n;
+        ck(x != NULL, "NTLMH has a native arm");
+        if (x != NULL) {
+            n = x->fn((const unsigned char *)"password", 8, v);
+            if (n == 1) bin2hex(v[0].dig, 16, h0);
+            ck(n == 1 && strcmp(h0, "8846f7eaee8fb117ad06bdd830b7586c") == 0,
+               "  an ASCII word gives one digest, the standard NTLM vector");
+            n = x->fn((const unsigned char *)"\xc3\xa9", 2, v);
+            if (n == 2) { bin2hex(v[0].dig, 16, h0); bin2hex(v[1].dig, 16, h1); }
+            ck(n == 2 && strcmp(h0, "e77286d072c7858e9110cc3a011d2ac8") == 0 &&
+               strcmp(h1, "08eb94a3771213775172fc988504a4c1") == 0,
+               "  c3a9 gives the UTF-8 and the zero-extend digest mdxfind prints");
+            n = x->fn((const unsigned char *)"\xff" "A", 2, v);
+            if (n == 1) bin2hex(v[0].dig, 16, h0);
+            ck(n == 1 && strcmp(h0, "20550a4238cd325eb38accb1b6bfa87c") == 0,
+               "  ill-formed ff41 gives only the zero-extend digest");
+            ck(n == 1 && v[0].verbatim == 1,
+               "  every reading reports the word's own bytes");
+        } else {
+            Fails += 4;
+        }
+    }
+
     printf("\nhex-run extraction:\n");
     {
         int   n;
@@ -6471,7 +6793,7 @@ int main(int argc, char **argv)
     int   Nhlist = 0;
     int   c;
 
-    mdindex_bridges_register();
+    hx_types_register();
     snprintf(Dbdir, sizeof(Dbdir), "%s", DBDIR_DEFAULT);
     Nthreads = (int)sysconf(_SC_NPROCESSORS_ONLN);
     if (Nthreads < 1) Nthreads = 1;

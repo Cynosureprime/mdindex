@@ -233,6 +233,17 @@ codepoints that were actually hashed, which is
 the bytes in the wordlist \(em the same thing
 .B mdxfind
 reports, and the only form that re-verifies.
+.PP
+.B NTLMH
+.RB ( "\-H NTLMH" ,
+or
+.B "\-H 1000"
+for
+.BR hashcat (1)
+mode 1000) is not in the default set.  It is read up to two ways: as UTF-8,
+and with every byte zero-extended.  A word that is not well-formed UTF-8
+keeps only the second reading, and the word is reported as it is in the
+wordlist.
 .SS Encoding wrappers
 .BI $HEX[ ... ]
 and
